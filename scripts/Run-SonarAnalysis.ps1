@@ -1,7 +1,8 @@
 [CmdletBinding()]
 param(
     [string]$ConfigurationPath = "$PSScriptRoot/../.sonar/target.json",
-    [switch]$ValidateConfigurationOnly
+    [switch]$ValidateConfigurationOnly,
+    [switch]$VerifyRemoteOnly
 )
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $ConfigurationPath)) {
@@ -15,7 +16,11 @@ if (-not [Uri]::TryCreate($target.hostUrl, [UriKind]::Absolute, [ref]$hostUri) -
     $hostUri.Scheme -ne 'https' -or $hostUri.UserInfo -or $hostUri.Query -or $hostUri.Fragment) {
     throw 'An approved HTTPS SonarQube URL without embedded credentials is required.'
 }
-foreach ($name in @('projectKey', 'qualityGateName', 'scannerVersion', 'solution')) {
+$kind = if ($target.scannerKind) { $target.scannerKind } else { 'dotnet' }
+if ($kind -notin @('dotnet', 'cli')) { throw 'Unsupported scanner kind.' }
+$required = @('projectKey', 'qualityGateName', 'scannerVersion')
+if ($kind -eq 'dotnet') { $required += 'solution' }
+foreach ($name in $required) {
     if ([string]::IsNullOrWhiteSpace($target.$name)) { throw "Missing approved SonarQube setting: $name." }
 }
 if ($target.scannerVersion -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Pin an exact compatible scanner version.' }
@@ -23,36 +28,65 @@ if ($target.service -eq 'cloud' -and [string]::IsNullOrWhiteSpace($target.organi
 if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $target.pullRequestAnalysisSupported -ne $true) {
     throw 'The selected SonarQube edition/plan has not been confirmed to support this pull request analysis.'
 }
+if ($target.plan -eq 'free') {
+    if ($target.service -ne 'cloud' -or $target.hostUrl -ne 'https://sonarcloud.io' -or $target.qualityGateName -ne 'Sonar way') {
+        throw 'The approved Free destination is EU SonarQube Cloud with the Sonar way gate.'
+    }
+    if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -and $env:GITHUB_BASE_REF -ne $target.mainBranch) {
+        throw 'The Free plan requires pull requests targeting the configured main branch.'
+    }
+    if ($env:GITHUB_EVENT_NAME -and $env:GITHUB_EVENT_NAME -ne 'pull_request' -and $env:GITHUB_REF_NAME -ne $target.mainBranch) {
+        throw 'The Free plan only permits main-branch analysis outside pull requests; never relabel a migration branch as main.'
+    }
+}
+if ($target.authMode -eq 'github-oidc') {
+    if ($target.service -ne 'cloud' -or $target.repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or $target.expectedVisibility -notin @('private', 'public')) {
+        throw 'OIDC requires a bound GitHub repository and expected project visibility.'
+    }
+    if ($env:GITHUB_REPOSITORY -and $env:GITHUB_REPOSITORY -cne $target.repository) { throw 'Repository differs from the approved Sonar binding.' }
+}
 if ($ValidateConfigurationOnly) { Write-Host 'SonarQube destination configuration validated offline; no analysis submitted.'; return }
-if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) { throw 'SONAR_TOKEN is unavailable. No analysis was submitted.' }
+if ([string]::IsNullOrWhiteSpace($env:SONAR_TOKEN)) { throw 'SONAR_TOKEN is unavailable. OIDC must be enabled by the organization owner; no analysis was submitted.' }
+if ($target.authMode -eq 'github-oidc') {
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:SONAR_AUTH_ORGANIZATION -cne $target.organization -or
+        $env:SONAR_AUTH_PROJECT_KEY -cne $target.projectKey -or $env:SONAR_AUTH_REGION -notin @('', 'eu')) {
+        throw 'OIDC action outputs do not match the approved EU project/organization binding.'
+    }
+}
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$solution = [IO.Path]::GetFullPath((Join-Path $root $target.solution))
-if (-not $solution.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
-    -not (Test-Path -LiteralPath $solution)) { throw 'The approved analysis solution must exist inside this repository.' }
-# Read existing project and gate; never let scanner submission provision a project implicitly.
+if ($kind -eq 'dotnet') {
+    $solution = [IO.Path]::GetFullPath((Join-Path $root $target.solution))
+    if (-not $solution.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
+        -not (Test-Path -LiteralPath $solution)) { throw 'The approved analysis solution must exist inside this repository.' }
+}
+# Fail closed if the bound project, visibility or gate cannot be verified. No implicit project creation.
 $headers = @{ Authorization = 'Bearer ' + $env:SONAR_TOKEN }
-$base = $target.hostUrl.TrimEnd('/')
+$url = $target.hostUrl.TrimEnd('/')
 $key = [Uri]::EscapeDataString($target.projectKey)
-$organization = if ($target.service -eq 'cloud') { '&organization=' + [Uri]::EscapeDataString($target.organization) } else { '' }
-$null = Invoke-RestMethod -Uri "$base/api/components/show?component=$key$organization" -Headers $headers
-$gate = Invoke-RestMethod -Uri "$base/api/qualitygates/get_by_project?project=$key$organization" -Headers $headers
+$org = if ($target.service -eq 'cloud') { '&organization=' + [Uri]::EscapeDataString($target.organization) } else { '' }
+$project = Invoke-RestMethod -Uri "$url/api/components/show?component=$key$org" -Headers $headers
+if ($project.component.key -cne $target.projectKey) { throw 'Unexpected Sonar project identity.' }
+if ($target.expectedVisibility -and $project.component.visibility -cne $target.expectedVisibility) { throw 'Sonar project visibility differs from its approved value; no source submitted.' }
+$gate = Invoke-RestMethod -Uri "$url/api/qualitygates/get_by_project?project=$key$org" -Headers $headers
 if ($gate.qualityGate.name -cne $target.qualityGateName) { throw 'The existing project quality gate differs from the approved gate.' }
-$tools = Join-Path $root 'artifacts/sonar-tools'
+if ($VerifyRemoteOnly) { Write-Host 'Existing project identity, visibility and quality gate verified; no source submitted.'; return }
+if ($kind -ne 'dotnet') { throw 'CLI projects must use the pinned official scan action after remote verification.' }
 function Invoke-DotNet {
     & dotnet @args
     if ($LASTEXITCODE -ne 0) { throw "Sonar build or test command failed ($LASTEXITCODE)." }
 }
+$tools = Join-Path $root 'artifacts/sonar-tools'
 Push-Location $root
 try {
     Invoke-DotNet tool install dotnet-sonarscanner --version $target.scannerVersion --tool-path $tools
     $scanner = Join-Path $tools $(if ($IsWindows) { 'dotnet-sonarscanner.exe' } else { 'dotnet-sonarscanner' })
-    $begin = @('begin', "/k:$($target.projectKey)", "/d:sonar.host.url=$base",
+    $begin = @('begin', "/k:$($target.projectKey)", "/d:sonar.host.url=$url", "/d:sonar.projectBaseDir=$root",
         "/d:sonar.token=$env:SONAR_TOKEN", '/d:sonar.qualitygate.wait=true', '/d:sonar.qualitygate.timeout=600',
         '/d:sonar.cs.opencover.reportsPaths=TestResults/sonar/**/coverage.opencover.xml',
         '/d:sonar.cs.vstest.reportsPaths=TestResults/sonar/**/*.trx',
-        '/d:sonar.exclusions=artifacts/**,**/bin/**,**/obj/**,**/Generated/**')
+        "/d:sonar.inclusions=$($target.sourceInclusions)", "/d:sonar.exclusions=$($target.sourceExclusions)")
     if ($target.service -eq 'cloud') { $begin += "/o:$($target.organization)" }
-    # .NET scanner does not read SONAR_TOKEN directly; never print arguments or enable verbose logging.
+    # Never print scanner arguments or enable verbose logging; the official OIDC action masks its token.
     & $scanner @begin
     if ($LASTEXITCODE -ne 0) { throw 'SonarScanner begin failed.' }
     $properties = @()
@@ -64,5 +98,6 @@ try {
     }
     & $scanner end "/d:sonar.token=$env:SONAR_TOKEN"
     if ($LASTEXITCODE -ne 0) { throw 'SonarQube analysis or quality gate failed, timed out, or could not complete.' }
+} finally {
+    Pop-Location
 }
-finally { Pop-Location }

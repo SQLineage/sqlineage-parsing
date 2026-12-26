@@ -2,6 +2,12 @@ $ErrorActionPreference = 'Stop'
 $runner = Join-Path $PSScriptRoot 'Run-SonarAnalysis.ps1'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('sqlineage-sonar-guard-' + [Guid]::NewGuid().ToString('N') + '.json')
 $previousEvent = $env:GITHUB_EVENT_NAME
+$previousBase = $env:GITHUB_BASE_REF
+$previousRef = $env:GITHUB_REF_NAME
+$previousRepository = $env:GITHUB_REPOSITORY
+$runtimeNames = @('SONAR_TOKEN', 'GITHUB_ACTIONS', 'SONAR_AUTH_ORGANIZATION', 'SONAR_AUTH_PROJECT_KEY', 'SONAR_AUTH_REGION')
+$previousRuntime = @{}
+foreach ($name in $runtimeNames) { $previousRuntime[$name] = [Environment]::GetEnvironmentVariable($name) }
 $checks = 0
 function Assert-Rejected([hashtable]$Target, [string]$Expected) {
     $Target | ConvertTo-Json | Set-Content -LiteralPath $fixture
@@ -28,9 +34,76 @@ try {
     $valid | ConvertTo-Json | Set-Content -LiteralPath $fixture
     & $runner -ConfigurationPath $fixture -ValidateConfigurationOnly
     $checks++
+
+    $free = @{ approved = $true; service = 'cloud'; plan = 'free'; hostUrl = 'https://sonarcloud.io'; organization = 'sqlineage'; projectKey = 'SQLineage_fixture'; qualityGateName = 'Sonar way'; scannerVersion = '12.2.0'; scannerKind = 'dotnet'; solution = 'fixture.slnx'; pullRequestAnalysisSupported = $true; mainBranch = 'main'; authMode = 'github-oidc'; repository = 'SQLineage/fixture'; expectedVisibility = 'private' }
+    $env:GITHUB_EVENT_NAME = 'pull_request'
+    $env:GITHUB_BASE_REF = 'release'
+    Assert-Rejected $free 'targeting the configured main'
+    $env:GITHUB_BASE_REF = 'main'
+    $env:GITHUB_REPOSITORY = 'another/repository'
+    Assert-Rejected $free 'differs from the approved Sonar binding'
+    $env:GITHUB_REPOSITORY = 'SQLineage/fixture'
+    $free | ConvertTo-Json | Set-Content -LiteralPath $fixture
+    & $runner -ConfigurationPath $fixture -ValidateConfigurationOnly
+    $checks++
+    $free.hostUrl = 'https://other.invalid'
+    Assert-Rejected $free 'approved Free destination'
+    $free.hostUrl = 'https://sonarcloud.io'
+    $free.expectedVisibility = 'unknown'
+    Assert-Rejected $free 'expected project visibility'
+    $free.expectedVisibility = 'private'
+    $env:GITHUB_EVENT_NAME = 'workflow_dispatch'
+    $env:GITHUB_REF_NAME = 'migration/first-increment'
+    Assert-Rejected $free 'never relabel a migration branch as main'
+    $env:GITHUB_REF_NAME = 'main'
+    $free.scannerKind = 'cli'
+    $free.scannerVersion = '8.5.0.16571'
+    $free.Remove('solution')
+    $free | ConvertTo-Json | Set-Content -LiteralPath $fixture
+    & $runner -ConfigurationPath $fixture -ValidateConfigurationOnly
+    $checks++
+
+    function Assert-RuntimeRejected([string]$Expected) {
+        $free | ConvertTo-Json | Set-Content -LiteralPath $fixture
+        try { & $runner -ConfigurationPath $fixture -VerifyRemoteOnly }
+        catch {
+            if ($_.Exception.Message -notlike "*$Expected*") { throw }
+            $script:checks++
+            return
+        }
+        throw "Unsafe runtime verification was accepted: $Expected"
+    }
+    $env:SONAR_TOKEN = ''
+    Assert-RuntimeRejected 'SONAR_TOKEN is unavailable'
+    $env:SONAR_TOKEN = 'offline-fixture-not-a-credential'
+    $env:GITHUB_ACTIONS = 'true'
+    $env:SONAR_AUTH_ORGANIZATION = 'wrong-organization'
+    $env:SONAR_AUTH_PROJECT_KEY = 'SQLineage_fixture'
+    $env:SONAR_AUTH_REGION = ''
+    Assert-RuntimeRejected 'OIDC action outputs do not match'
+    $env:SONAR_AUTH_ORGANIZATION = 'sqlineage'
+    function Invoke-RestMethod {
+        param([string]$Uri, [hashtable]$Headers)
+        if ($Headers.Authorization -ne 'Bearer offline-fixture-not-a-credential') { throw 'Unexpected fixture credential.' }
+        if ($Uri -like '*/api/components/show?*') { return @{ component = @{ key = 'SQLineage_fixture'; visibility = 'public' } } }
+        throw 'Unexpected fixture request; no actual network is permitted.'
+    }
+    Assert-RuntimeRejected 'visibility differs'
+    function Invoke-RestMethod {
+        param([string]$Uri, [hashtable]$Headers)
+        if ($Headers.Authorization -ne 'Bearer offline-fixture-not-a-credential') { throw 'Unexpected fixture credential.' }
+        if ($Uri -like '*/api/components/show?*') { return @{ component = @{ key = 'SQLineage_fixture'; visibility = 'private' } } }
+        if ($Uri -like '*/api/qualitygates/get_by_project?*') { return @{ qualityGate = @{ name = 'unapproved-gate' } } }
+        throw 'Unexpected fixture request; no actual network is permitted.'
+    }
+    Assert-RuntimeRejected 'quality gate differs'
     Write-Host "Sonar configuration guards passed: $checks offline cases; no network or scanner invocation."
 }
 finally {
+    foreach ($name in $runtimeNames) { [Environment]::SetEnvironmentVariable($name, $previousRuntime[$name]) }
     $env:GITHUB_EVENT_NAME = $previousEvent
+    $env:GITHUB_BASE_REF = $previousBase
+    $env:GITHUB_REF_NAME = $previousRef
+    $env:GITHUB_REPOSITORY = $previousRepository
     if (Test-Path -LiteralPath $fixture) { Remove-Item -LiteralPath $fixture }
 }

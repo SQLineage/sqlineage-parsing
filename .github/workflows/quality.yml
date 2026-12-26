@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SQLineage/sql-grammar-plsql
-          ref: 718d9b5afc084033c37bd2a79679e41e11bf1368
+          ref: 2c6f93254bba06e524a9143c33a56f99e0541c93
           path: artifacts/dependencies/grammar
       - uses: actions/setup-dotnet@v4
         with:
@@ -56,7 +56,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: SQLineage/sql-grammar-plsql
-          ref: 718d9b5afc084033c37bd2a79679e41e11bf1368
+          ref: 2c6f93254bba06e524a9143c33a56f99e0541c93
           path: artifacts/dependencies/grammar
       - uses: actions/setup-dotnet@v4
         with:

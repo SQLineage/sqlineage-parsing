@@ -48,3 +48,18 @@ Official references checked 2026-10-16:
 - Scheduled/manual full mutation cannot be triggered through a new workflow until it is available on the default branch; no merge was performed. Its configuration is reviewable, and no completed full-run score is claimed.
 
 CI run results and actual measured counts are recorded in the task migration map / PR evidence. Missing setup and failing baseline measurements are blockers, never waivers.
+
+
+## Current Cloud Free configuration
+
+The user created the EU organization `sqlineage` and the three repository-bound
+projects. The product project remains private; parser and grammar projects are
+public. Reviewed `.sonar/target.json` now pins the real project identity, expected
+visibility, Sonar way gate, Free/main-only limits and exact scanner versions.
+The current integration prepares project-scoped ephemeral GitHub OIDC analysis,
+without storing a personal token or changing any paid plan. Organization-owner activation remains a manual step.
+See `.sonar/SETUP.md`; earlier unconfigured-service statements are historical.
+Offline guards test main/PR limits, repository/OIDC identity, missing credentials,
+private/public visibility mismatch and an unexpected gate without any network or
+source submission. Initial automatic scans of empty main branches are not claimed
+as passing analyses of the migration source. Existing independent gates remain.
