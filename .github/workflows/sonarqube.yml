@@ -30,9 +30,11 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 10.0.x
-      - name: Build packages and test independent consumers
+      - name: Build real packages, test consumers and measure PowerShell coverage
         shell: pwsh
-        run: ./scripts/Validate.ps1 -GrammarPath ./artifacts/dependencies/grammar
+        env:
+          SQLINEAGE_GRAMMAR_PATH: ./artifacts/dependencies/grammar
+        run: ./tests/PowerShell/Invoke-Coverage.ps1
       - name: Authenticate to the bound project without stored secrets
         id: sonar-auth
         uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1
@@ -52,5 +54,5 @@ jobs:
         if: always()
         with:
           name: sonar-test-results
-          path: TestResults/sonar/
+          path: TestResults/
           if-no-files-found: warn

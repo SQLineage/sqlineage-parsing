@@ -108,6 +108,7 @@ try {
         "/d:sonar.token=$env:SONAR_TOKEN", '/d:sonar.qualitygate.wait=true', '/d:sonar.qualitygate.timeout=600',
         '/d:sonar.cs.opencover.reportsPaths=TestResults/sonar/**/coverage.opencover.xml',
         '/d:sonar.cs.vstest.reportsPaths=TestResults/sonar/**/*.trx',
+        '/d:sonar.coverageReportPaths=TestResults/powershell/sonar.xml',
         "/d:sonar.inclusions=$($target.sourceInclusions)", "/d:sonar.exclusions=$($target.sourceExclusions)")
     if ($target.service -eq 'cloud') { $begin += "/o:$($target.organization)" }
     # Never print scanner arguments or enable verbose logging; the official OIDC action masks its token.
