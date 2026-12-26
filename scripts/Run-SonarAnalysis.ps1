@@ -2,7 +2,14 @@
 param(
     [string]$ConfigurationPath = "$PSScriptRoot/../.sonar/target.json",
     [switch]$ValidateConfigurationOnly,
-    [switch]$VerifyRemoteOnly
+    [switch]$VerifyRemoteOnly,
+    # HTTP boundary injected only by offline tests; normal CI uses the built-in client.
+    [scriptblock]$Request = {
+        param([string]$Uri, [hashtable]$Headers)
+        $status = 0
+        $body = Invoke-RestMethod -Uri $Uri -Headers $Headers -SkipHttpErrorCheck -StatusCodeVariable status
+        @{ StatusCode = [int]$status; Body = $body }
+    }
 )
 $ErrorActionPreference = 'Stop'
 if (-not (Test-Path -LiteralPath $ConfigurationPath)) {
@@ -59,16 +66,33 @@ if ($kind -eq 'dotnet') {
     if (-not $solution.StartsWith($root + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or
         -not (Test-Path -LiteralPath $solution)) { throw 'The approved analysis solution must exist inside this repository.' }
 }
-# Fail closed if the bound project, visibility or gate cannot be verified. No implicit project creation.
+# The official OIDC action verifies that the repository is bound to this existing
+# project. Its Execute-analysis token cannot Browse private-project metadata.
 $headers = @{ Authorization = 'Bearer ' + $env:SONAR_TOKEN }
 $url = $target.hostUrl.TrimEnd('/')
 $key = [Uri]::EscapeDataString($target.projectKey)
 $org = if ($target.service -eq 'cloud') { '&organization=' + [Uri]::EscapeDataString($target.organization) } else { '' }
-$project = Invoke-RestMethod -Uri "$url/api/components/show?component=$key$org" -Headers $headers
-if ($project.component.key -cne $target.projectKey) { throw 'Unexpected Sonar project identity.' }
-if ($target.expectedVisibility -and $project.component.visibility -cne $target.expectedVisibility) { throw 'Sonar project visibility differs from its approved value; no source submitted.' }
-$gate = Invoke-RestMethod -Uri "$url/api/qualitygates/get_by_project?project=$key$org" -Headers $headers
-if ($gate.qualityGate.name -cne $target.qualityGateName) { throw 'The existing project quality gate differs from the approved gate.' }
+$projectUri = "$url/api/components/show?component=$key$org"
+$response = & $Request -Uri $projectUri -Headers $headers
+if ($response.StatusCode -eq 200) {
+    $project = $response.Body
+    if ($project.component.key -cne $target.projectKey) { throw 'Unexpected Sonar project identity.' }
+    if ($target.expectedVisibility -and $project.component.visibility -cne $target.expectedVisibility) { throw 'Sonar project visibility differs from its approved value; no source submitted.' }
+    $response = & $Request -Uri "$url/api/qualitygates/get_by_project?project=$key$org" -Headers $headers
+    if ($response.StatusCode -ne 200) { throw 'Cannot verify the project quality gate; no source submitted.' }
+    if ($response.Body.qualityGate.name -cne $target.qualityGateName) { throw 'The existing project quality gate differs from the approved gate.' }
+} elseif ($response.StatusCode -eq 404 -and $target.expectedVisibility -eq 'private' -and
+    $target.authMode -eq 'github-oidc' -and $target.plan -eq 'free') {
+    # The successful official OIDC exchange establishes existence and identity.
+    # Require the project to remain inaccessible without credentials as well.
+    $anonymous = & $Request -Uri $projectUri -Headers @{}
+    if ($anonymous.StatusCode -ne 404) { throw 'Private project anonymity check failed; no source submitted.' }
+    # Free uses the built-in Sonar way gate. The scanner must still wait for and
+    # enforce its computed result; this path never overrides a gate result.
+    Write-Host 'Bound private Free project is not anonymously accessible; scanner will enforce Sonar way.'
+} else {
+    throw 'Cannot verify approved project visibility; no source submitted.'
+}
 if ($VerifyRemoteOnly) { Write-Host 'Existing project identity, visibility and quality gate verified; no source submitted.'; return }
 if ($kind -ne 'dotnet') { throw 'CLI projects must use the pinned official scan action after remote verification.' }
 function Invoke-DotNet {

@@ -63,9 +63,10 @@ try {
     & $runner -ConfigurationPath $fixture -ValidateConfigurationOnly
     $checks++
 
+    function Invoke-SonarFixtureRequest { throw 'Unexpected fixture request; no actual network is permitted.' }
     function Assert-RuntimeRejected([string]$Expected) {
         $free | ConvertTo-Json | Set-Content -LiteralPath $fixture
-        try { & $runner -ConfigurationPath $fixture -VerifyRemoteOnly }
+        try { & $runner -ConfigurationPath $fixture -VerifyRemoteOnly -Request ${function:Invoke-SonarFixtureRequest} }
         catch {
             if ($_.Exception.Message -notlike "*$Expected*") { throw }
             $script:checks++
@@ -82,21 +83,31 @@ try {
     $env:SONAR_AUTH_REGION = ''
     Assert-RuntimeRejected 'OIDC action outputs do not match'
     $env:SONAR_AUTH_ORGANIZATION = 'sqlineage'
-    function Invoke-RestMethod {
+    function Invoke-SonarFixtureRequest {
         param([string]$Uri, [hashtable]$Headers)
         if ($Headers.Authorization -ne 'Bearer offline-fixture-not-a-credential') { throw 'Unexpected fixture credential.' }
-        if ($Uri -like '*/api/components/show?*') { return @{ component = @{ key = 'SQLineage_fixture'; visibility = 'public' } } }
+        if ($Uri -like '*/api/components/show?*') { return @{ StatusCode = 200; Body = @{ component = @{ key = 'SQLineage_fixture'; visibility = 'public' } } } }
         throw 'Unexpected fixture request; no actual network is permitted.'
     }
     Assert-RuntimeRejected 'visibility differs'
-    function Invoke-RestMethod {
+    function Invoke-SonarFixtureRequest {
         param([string]$Uri, [hashtable]$Headers)
         if ($Headers.Authorization -ne 'Bearer offline-fixture-not-a-credential') { throw 'Unexpected fixture credential.' }
-        if ($Uri -like '*/api/components/show?*') { return @{ component = @{ key = 'SQLineage_fixture'; visibility = 'private' } } }
-        if ($Uri -like '*/api/qualitygates/get_by_project?*') { return @{ qualityGate = @{ name = 'unapproved-gate' } } }
+        if ($Uri -like '*/api/components/show?*') { return @{ StatusCode = 200; Body = @{ component = @{ key = 'SQLineage_fixture'; visibility = 'private' } } } }
+        if ($Uri -like '*/api/qualitygates/get_by_project?*') { return @{ StatusCode = 200; Body = @{ qualityGate = @{ name = 'unapproved-gate' } } } }
         throw 'Unexpected fixture request; no actual network is permitted.'
     }
     Assert-RuntimeRejected 'quality gate differs'
+    function Invoke-SonarFixtureRequest { @{ StatusCode = 404 } }
+    & $runner -ConfigurationPath $fixture -VerifyRemoteOnly -Request ${function:Invoke-SonarFixtureRequest}
+    $checks++
+    function Invoke-SonarFixtureRequest {
+        param([string]$Uri, [hashtable]$Headers)
+        @{ StatusCode = $(if ($Headers.Count) { 404 } else { 200 }) }
+    }
+    Assert-RuntimeRejected 'anonymity check failed'
+    function Invoke-SonarFixtureRequest { @{ StatusCode = 403 } }
+    Assert-RuntimeRejected 'Cannot verify approved project visibility'
     Write-Host "Sonar configuration guards passed: $checks offline cases; no network or scanner invocation."
 }
 finally {

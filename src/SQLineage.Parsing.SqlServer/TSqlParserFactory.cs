@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Microsoft.SqlServer.TransactSql.ScriptDom;
 
@@ -9,9 +9,10 @@ namespace SQLineage.Parsing.SqlServer;
 /// and the T-SQL linter, so there is exactly one place that resolves and caches the newest available
 /// ScriptDom grammar version.
 /// </summary>
-public static class TSqlParserFactory
+public static partial class TSqlParserFactory
 {
-    private static readonly Regex ParserTypeNamePattern = new(@"^TSql(\d+)Parser$", RegexOptions.Compiled);
+    [GeneratedRegex(@"^TSql(\d+)Parser$", RegexOptions.CultureInvariant, 1000)]
+    private static partial Regex ParserTypeNamePattern();
     private static readonly Lazy<TSqlParser> CachedParser = new(() => CreateParser(typeof(TSqlFragmentVisitor).Assembly.GetTypes()));
 
     /// <summary>
@@ -25,8 +26,8 @@ public static class TSqlParserFactory
     public static TSqlParser CreateParser(IEnumerable<Type> availableTypes)
     {
         Type parserType = availableTypes
-            .Where(t => t is { IsPublic: true } && ParserTypeNamePattern.IsMatch(t.Name))
-            .OrderByDescending(t => int.Parse(ParserTypeNamePattern.Match(t.Name).Groups[1].Value, CultureInfo.InvariantCulture))
+            .Where(t => t is { IsPublic: true } && ParserTypeNamePattern().IsMatch(t.Name))
+            .OrderByDescending(t => int.Parse(ParserTypeNamePattern().Match(t.Name).Groups[1].Value, CultureInfo.InvariantCulture))
             .FirstOrDefault()
             ?? throw new InvalidOperationException("Could not find any TSqlNNNParser type in the loaded ScriptDom assembly.");
 
