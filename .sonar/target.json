@@ -1,0 +1,21 @@
+{
+  "approved": true,
+  "service": "cloud",
+  "plan": "free",
+  "hostUrl": "https://sonarcloud.io",
+  "organization": "sqlineage",
+  "projectKey": "SQLineage_sqlineage-parsing",
+  "qualityGateName": "Sonar way",
+  "scannerVersion": "12.2.0",
+  "scannerKind": "dotnet",
+  "authMode": "github-oidc",
+  "repository": "SQLineage/sqlineage-parsing",
+  "expectedVisibility": "public",
+  "mainBranch": "main",
+  "pullRequestAnalysisSupported": true,
+  "sourceCoverageBuild": true,
+  "sourceExclusions": "artifacts/**,**/bin/**,**/obj/**,**/Generated/**,**/node_modules/**,**/dist/**,**/coverage/**,site/vendor/**,site/public/**,**/*.test.*,site/src/test/**,TestResults/**,.sonarqube/**,.scannerwork/**",
+  "solution": "SQLineage.Parsing.slnx",
+  "coverageSettings": "tests/coverage.runsettings",
+  "sourceInclusions": "src/**,scripts/**,.github/workflows/**"
+}

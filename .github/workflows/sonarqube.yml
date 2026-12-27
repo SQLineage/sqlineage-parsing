@@ -1,0 +1,58 @@
+# Approved Cloud Free destination. OIDC activation is a separate organization-owner step.
+name: SonarQube quality gate
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sonar-quality-gate:
+    permissions:
+      contents: read
+      id-token: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Require an approved SonarQube destination
+        shell: pwsh
+        run: ./scripts/Run-SonarAnalysis.ps1 -ValidateConfigurationOnly
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: SQLineage/sql-grammar-plsql
+          ref: 2c6f93254bba06e524a9143c33a56f99e0541c93
+          path: artifacts/dependencies/grammar
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - name: Build real packages, test consumers and measure PowerShell coverage
+        shell: pwsh
+        env:
+          SQLINEAGE_GRAMMAR_PATH: ./artifacts/dependencies/grammar
+        run: ./tests/PowerShell/Invoke-Coverage.ps1
+      - name: Authenticate to the bound project without stored secrets
+        id: sonar-auth
+        uses: SonarSource/sonarqube-auth-action@b372e2c2930aadfcc4f4399446da1e12772709ad # v1
+        with:
+          project-key: SQLineage_sqlineage-parsing
+          sonar-region: eu
+          export-env: false
+      - name: Analyze, wait for processing, and enforce SonarQube gate
+        shell: pwsh
+        env:
+          SONAR_TOKEN: ${{ steps.sonar-auth.outputs.sonar-token }}
+          SONAR_AUTH_ORGANIZATION: ${{ steps.sonar-auth.outputs.organization }}
+          SONAR_AUTH_PROJECT_KEY: ${{ steps.sonar-auth.outputs.project-key }}
+          SONAR_AUTH_REGION: ${{ steps.sonar-auth.outputs.sonar-region }}
+        run: ./scripts/Run-SonarAnalysis.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sonar-test-results
+          path: TestResults/
+          if-no-files-found: warn
