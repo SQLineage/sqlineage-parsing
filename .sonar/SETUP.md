@@ -49,4 +49,4 @@ additional killed mutants or replace the separate full mutation workflow.
 
 The user confirmed revoking the onboarding token. CI uses only short-lived
 OIDC tokens; no paid plan, trial, visibility change or gate exemption was used.
-GitHub dependency-review availability remains a separate migration blocker.
+The free GitHub Dependency graph was enabled and confirmed. Dependency review and the aggregate quality gate passed after rerunning their failed jobs; no paid feature or gate exemption was used.
